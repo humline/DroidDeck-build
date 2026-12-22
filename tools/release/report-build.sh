@@ -7,40 +7,21 @@ MARK="<!-- droiddeck-pr-build -->"
   echo
   [ -f /tmp/pr-merge.md ] && cat /tmp/pr-merge.md
   echo
-  case "$BUILD_OUTCOME:$UNIT_TEST_OUTCOME:$APK_OUTCOME" in
-    success:success:success)
+  case "$BUILD_OUTCOME:$APK_OUTCOME" in
+    success:success)
       echo "###  Build passed"
       echo
-      echo "The \`droiddeck-apk\` artifact is [on this run]($RUN_URL), signed with the public test key."
+      echo "The \`droiddeck-apk\` artifact is [on this run]($RUN_URL), signed with the public test key. Unit tests run in the separate **Unit tests** workflow and must pass before merging."
       echo
-      if [ "$SAME_REPO" = true ]; then
-        echo "After the parallel regression tests pass, a release-signed tester build that installs over Stable or Preview will be published and will appear in DroidDeck's **Test builds** list. Label the PR \`no-test-build\` to skip that."
-      else
-        echo "**Maintainer:** add the \`publish-test\` label to publish a release-signed tester build that installs over Stable or Preview and appears in DroidDeck's **Test builds** list. The label is removed automatically after publishing."
-      fi
+      echo "Same-repository PRs and PRs opened by contributors listed in \`.github/trusted-test-builds.txt\` are eligible for automatic release-signed test builds once the APK compiles. Label the PR \`no-test-build\` to skip that."
+      echo "For other PRs, a maintainer can add the \`publish-test\` label to request a signed build."
       echo
       echo "Fallback: [open **PR Release Publish**]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/workflows/pr-release-publish.yml) on \`main\` and enter PR \`$PR\`."
       ;;
-    success:success:*)
+    success:*)
       echo "###  APK publication incomplete"
       echo
-      echo "Compilation and unit tests passed, but APK publication did not complete. See [the run]($RUN_URL)."
-      ;;
-    success:failure:*)
-      echo "### ERROR: Unit tests failed"
-      echo
-      echo "The APK compiled, but unit tests failed. No installable artifact was published."
-      echo
-      if [ -n "$TEST_DIAGNOSTICS_URL" ]; then
-        echo "The [unit-test-results]($TEST_DIAGNOSTICS_URL) artifact contains the test log and any generated reports."
-      else
-        echo "The test diagnostics upload did not complete. See [the test log]($RUN_URL)."
-      fi
-      ;;
-    success:*)
-      echo "###  Build incomplete"
-      echo
-      echo "The APK compiled, but unit tests did not complete successfully. See [the run]($RUN_URL)."
+      echo "Compilation passed, but APK publication did not complete. See [the run]($RUN_URL)."
       ;;
     failure:*)
       echo "### ERROR: Build failed"

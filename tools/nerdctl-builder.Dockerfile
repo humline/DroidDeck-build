@@ -8,7 +8,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         openjdk-17-jdk-headless ca-certificates curl git gh unzip zstd xz-utils perl python3 \
-        build-essential pkg-config \
+        build-essential pkg-config golang-go rpm2cpio cpio gcc-mingw-w64 \
         docker.io iptables iproute2 \
     && rm -rf /var/lib/apt/lists/*
 
@@ -20,7 +20,7 @@ RUN curl -fsSL --proto '=https' --tlsv1.2 -o /usr/local/bin/rustup-init "https:/
 
 ARG CMDLINE_TOOLS=11076708
 ARG CMDLINE_TOOLS_SHA256=2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258
-ARG NDK_VERSION=27.3.13750724
+ARG NDK_VERSION=30.0.16248370
 ARG BUILD_TOOLS=34.0.0
 RUN mkdir -p "${ANDROID_HOME}/cmdline-tools" \
     && curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/cmdline.zip "https://dl.google.com/android/repository/commandlinetools-linux-${CMDLINE_TOOLS}_latest.zip" \

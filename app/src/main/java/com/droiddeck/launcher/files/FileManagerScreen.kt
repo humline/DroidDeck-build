@@ -1,9 +1,13 @@
 package com.droiddeck.launcher.files
 
+import androidx.compose.foundation.shape.CircleShape
+import com.droiddeck.launcher.ui.focusGlide
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import android.content.res.Configuration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,6 +23,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -35,12 +40,10 @@ import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.SdStorage
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Smartphone
@@ -50,7 +53,7 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
+import com.droiddeck.launcher.ui.GlideDropdownMenu as DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -70,6 +73,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -99,10 +103,16 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Date
 
-private enum class FileManagerNavigation { EXIT, RETURN_TO_START, BACK }
+private enum class FileManagerNavigation { EXIT, RETURN_TO_START, BACK, UP }
+
+private const val HISTORY_LIMIT = 50
 
 internal fun canNavigateUp(currentDir: File, currentRoot: File): Boolean =
     currentDir != currentRoot && currentDir.parentFile?.exists() == true
+
+// Back leaves after a drive hop instead of replaying a stack of hops one press at a time.
+internal fun backExitsAtRootHop(currentDir: File, currentRoot: File, previous: Pair<File, File>): Boolean =
+    currentDir == currentRoot && previous.first == previous.second
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -181,6 +191,7 @@ fun FileManagerScreen(
     var compactRows by remember { mutableStateOf(browsePrefs.getBoolean("fmCompactRows", false)) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<File?>(null) }
+    var editingTarget by remember { mutableStateOf<File?>(null) }
     var propertiesTarget by remember { mutableStateOf<File?>(null) }
     var isOperationRunning by remember { mutableStateOf(false) }
     var operationLabel by remember { mutableStateOf("") }
@@ -193,10 +204,17 @@ fun FileManagerScreen(
     var favTick by remember { mutableIntStateOf(0) }
 
     var listingJob by remember { mutableStateOf<Job?>(null) }
+    val history = remember { mutableStateListOf<Pair<File, File>>() }
+    var shownRoot by remember { mutableStateOf(initialRoot) }
 
-    fun loadDirectory(dir: File, resetScroll: Boolean = true) {
+    fun loadDirectory(dir: File, resetScroll: Boolean = true, record: Boolean = true) {
         if (cancellingNavigation) return
+        if (record && dir != currentDir) {
+            history.add(currentDir to shownRoot)
+            if (history.size > HISTORY_LIMIT) history.removeAt(0)
+        }
         currentDir = dir
+        shownRoot = currentRoot
         if (pickMode) pickPrefs.edit().putString("lastFilePickerDir", dir.absolutePath).apply()
         listingJob?.cancel()
         listingJob = scope.launch {
@@ -252,6 +270,20 @@ fun FileManagerScreen(
             FileManagerNavigation.RETURN_TO_START -> returnToStart()
             FileManagerNavigation.BACK -> {
                 if (showFavorites) showFavorites = false
+                else {
+                    while (history.isNotEmpty() && !history.last().first.isDirectory) history.removeAt(history.lastIndex)
+                    val previous = history.lastOrNull()
+                    if (previous != null && backExitsAtRootHop(currentDir, currentRoot, previous)) onExit?.invoke()
+                    else if (previous != null) {
+                        history.removeLastOrNull()
+                        currentRoot = previous.second
+                        loadDirectory(previous.first, record = false)
+                    } else if (canNavigateUp(currentDir, currentRoot)) currentDir.parentFile?.let { loadDirectory(it, record = false) }
+                    else onExit?.invoke()
+                }
+            }
+            FileManagerNavigation.UP -> {
+                if (showFavorites) showFavorites = false
                 else if (canNavigateUp(currentDir, currentRoot)) currentDir.parentFile?.let { loadDirectory(it) }
                 else onExit?.invoke()
             }
@@ -263,7 +295,7 @@ fun FileManagerScreen(
         if (isOperationActive()) pendingNavigation = action else navigate(action)
     }
 
-    BackHandler(enabled = operationActive || cancellingNavigation || showFavorites || currentDir != currentRoot) {
+    BackHandler(enabled = editingTarget == null && (operationActive || cancellingNavigation || showFavorites || currentDir != currentRoot || history.isNotEmpty())) {
         requestNavigation(FileManagerNavigation.BACK)
     }
 
@@ -296,10 +328,10 @@ fun FileManagerScreen(
                             navigate(action)
                         }
                     }
-                }) { Text(stringResource(R.string.fm_accept)) }
+                }, modifier = Modifier.focusGlide(CircleShape)) { Text(stringResource(R.string.fm_accept)) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingNavigation = null }) {
+                TextButton(onClick = { pendingNavigation = null }, modifier = Modifier.focusGlide(CircleShape)) {
                     Text(stringResource(R.string.fm_decline))
                 }
             },
@@ -471,6 +503,22 @@ fun FileManagerScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     val drives = remember(storageTick) { StorageRoots.list(context) }
+    var accessDrive by remember { mutableStateOf<String?>(null) }
+    var accessWasMissing by remember { mutableStateOf(AllFilesAccess.missing()) }
+    var accessDeclined by remember { mutableStateOf(false) }
+    fun unreadable(drive: StorageRoot) {
+        if (AllFilesAccess.missing()) accessDrive = drive.label
+        else Toast.makeText(context, context.getString(R.string.fm_drive_not_readable, drive.label), Toast.LENGTH_SHORT).show()
+    }
+    accessDrive?.let { label -> AllFilesAccessDialog(label, onOpened = { accessDrive = null }, onCancel = { accessDrive = null; accessDeclined = true }) }
+    LaunchedEffect(currentDir, storageTick) {
+        if (!AllFilesAccess.missing()) {
+            if (accessWasMissing) { accessWasMissing = false; loadDirectory(currentDir, resetScroll = false, record = false) }
+        } else {
+            accessWasMissing = true
+            if (!accessDeclined && accessDrive == null && AllFilesAccess.covers(currentDir.path)) accessDrive = drives.firstOrNull { currentDir.path.startsWith(it.dir.path) }?.label ?: context.getString(R.string.fm_drive_internal)
+        }
+    }
     val linuxRoot = remember(storageTick) {
         com.droiddeck.launcher.runtime.LinuxRuntime.rootDir(context).takeIf { File(it, "usr").isDirectory }
     }
@@ -487,15 +535,16 @@ fun FileManagerScreen(
                     onValueChange = { folderName = it },
                     label = { Text(stringResource(R.string.fm_folder_name)) },
                     singleLine = true,
+                    modifier = Modifier.focusGlide(),
                 )
             },
             confirmButton = {
                 TextButton(onClick = {
                     showNewFolderDialog = false
                     if (folderName.isNotBlank()) createFolder(currentDir, folderName)
-                }) { Text(stringResource(R.string.fm_create)) }
+                }, modifier = Modifier.focusGlide(CircleShape)) { Text(stringResource(R.string.fm_create)) }
             },
-            dismissButton = { TextButton(onClick = { showNewFolderDialog = false }) { Text(stringResource(R.string.common_cancel)) } },
+            dismissButton = { TextButton(onClick = { showNewFolderDialog = false }, modifier = Modifier.focusGlide(CircleShape)) { Text(stringResource(R.string.common_cancel)) } },
         )
     }
 
@@ -510,6 +559,7 @@ fun FileManagerScreen(
                     onValueChange = { newName = it },
                     label = { Text(stringResource(R.string.fm_new_name)) },
                     singleLine = true,
+                    modifier = Modifier.focusGlide(),
                 )
             },
             confirmButton = {
@@ -517,9 +567,9 @@ fun FileManagerScreen(
                     val file = renameTarget
                     renameTarget = null
                     if (file != null && newName.isNotBlank()) performRename(file, newName)
-                }) { Text(stringResource(R.string.fm_rename)) }
+                }, modifier = Modifier.focusGlide(CircleShape)) { Text(stringResource(R.string.fm_rename)) }
             },
-            dismissButton = { TextButton(onClick = { renameTarget = null }) { Text(stringResource(R.string.common_cancel)) } },
+            dismissButton = { TextButton(onClick = { renameTarget = null }, modifier = Modifier.focusGlide(CircleShape)) { Text(stringResource(R.string.common_cancel)) } },
         )
     }
 
@@ -541,9 +591,9 @@ fun FileManagerScreen(
                 TextButton(onClick = {
                     selectedEntry = null
                     performDelete(file)
-                }) { Text(stringResource(R.string.common_delete)) }
+                }, modifier = Modifier.focusGlide(CircleShape)) { Text(stringResource(R.string.common_delete)) }
             },
-            dismissButton = { TextButton(onClick = { selectedEntry = null }) { Text(stringResource(R.string.common_cancel)) } },
+            dismissButton = { TextButton(onClick = { selectedEntry = null }, modifier = Modifier.focusGlide(CircleShape)) { Text(stringResource(R.string.common_cancel)) } },
         )
     }
 
@@ -589,9 +639,9 @@ fun FileManagerScreen(
                             Toast.makeText(context, context.resources.getQuantityString(R.plurals.fm_delete_some_failed, failed, failed), Toast.LENGTH_SHORT).show()
                         }
                     }
-                }) { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) }
+                }, modifier = Modifier.focusGlide(CircleShape)) { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) }
             },
-            dismissButton = { TextButton(onClick = { pendingBulkDelete = emptyList() }) { Text(stringResource(R.string.common_cancel)) } },
+            dismissButton = { TextButton(onClick = { pendingBulkDelete = emptyList() }, modifier = Modifier.focusGlide(CircleShape)) { Text(stringResource(R.string.common_cancel)) } },
         )
     }
 
@@ -614,6 +664,7 @@ fun FileManagerScreen(
                             androidx.compose.material3.Checkbox(
                                 checked = conflictApplyToAll,
                                 onCheckedChange = { conflictApplyToAll = it },
+                                modifier = Modifier.focusGlide(),
                             )
                             Text(stringResource(R.string.fm_conflict_apply_all), fontSize = 12.sp)
                         }
@@ -626,7 +677,7 @@ fun FileManagerScreen(
                         ConflictChoice.SKIP to stringResource(R.string.fm_conflict_skip),
                     ).forEach { (choice, label) ->
                         TextButton(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().focusGlide(CircleShape),
                             onClick = { conflictChoice = choice; pendingConflict = null },
                         ) { Text(label, modifier = Modifier.fillMaxWidth()) }
                     }
@@ -634,14 +685,23 @@ fun FileManagerScreen(
             },
             confirmButton = {},
             dismissButton = {
-                TextButton(onClick = { conflictChoice = ConflictChoice.SKIP; pendingConflict = null }) {
+                TextButton(onClick = { conflictChoice = ConflictChoice.SKIP; pendingConflict = null }, modifier = Modifier.focusGlide(CircleShape)) {
                     Text(stringResource(R.string.common_cancel))
                 }
             },
         )
     }
 
+    val compactToolbar = LocalConfiguration.current.screenWidthDp < 600
     Column(modifier = Modifier.fillMaxSize()) {
+        editingTarget?.let { target ->
+            TextEditorScreen(
+                file = target,
+                onExit = { editingTarget = null },
+                modifier = Modifier.fillMaxSize(),
+            )
+            return@Column
+        }
         if (pickMode && !pickerTitle.isNullOrEmpty()) {
             Text(
                 text = pickerTitle,
@@ -659,7 +719,7 @@ fun FileManagerScreen(
                 onClick = { onPick?.invoke(currentDir) },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .padding(horizontal = 16.dp, vertical = 8.dp).focusGlide(CircleShape),
             ) {
                 Icon(Icons.Filled.Folder, null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
@@ -673,8 +733,13 @@ fun FileManagerScreen(
                 .background(MaterialTheme.colorScheme.surfaceContainer)
                 .padding(horizontal = 8.dp, vertical = 6.dp),
         ) {
-            IconButton(onClick = { requestNavigation(FileManagerNavigation.BACK) }, enabled = canGoUp && !cancellingNavigation) {
-                Icon(Icons.Filled.ArrowBack, stringResource(R.string.fm_back), tint = MaterialTheme.colorScheme.primary)
+            val upEnabled = canGoUp && !cancellingNavigation
+            IconButton(onClick = { requestNavigation(FileManagerNavigation.UP) }, enabled = upEnabled, modifier = Modifier.focusGlide(CircleShape)) {
+                Icon(
+                    Icons.Filled.ArrowBack,
+                    stringResource(R.string.fm_back),
+                    tint = if (upEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                )
             }
 
             val currentDriveLabel = stringResource(describeLocation(currentDir).driveLabel)
@@ -715,13 +780,10 @@ fun FileManagerScreen(
                                 if (drive.readable) {
                                     openDrive(drive.dir)
                                 } else {
-                                    Toast.makeText(
-                                        context,
-                                        context.getString(R.string.fm_drive_not_readable, drive.label),
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
+                                    unreadable(drive)
                                 }
                             },
+                            modifier = Modifier.focusGlide(),
                         )
                     }
                     linuxRoot?.let { root ->
@@ -732,6 +794,7 @@ fun FileManagerScreen(
                                 Icon(Icons.Filled.Terminal, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                             },
                             onClick = { showDriveMenu = false; openDrive(root) },
+                            modifier = Modifier.focusGlide(),
                         )
                     }
                 }
@@ -739,114 +802,123 @@ fun FileManagerScreen(
 
             Spacer(Modifier.width(4.dp))
 
-            if (showFavorites) {
-                Text(
-                    text = stringResource(R.string.fm_favorites),
-                    color = MaterialTheme.colorScheme.primary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-            } else if (LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT) {
-                Spacer(Modifier.weight(1f))
-            } else {
-                Text(
-                    text = currentDir.name.ifBlank { currentDir.absolutePath },
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-
-            if (launchDir != null) {
-                IconButton(onClick = { requestNavigation(FileManagerNavigation.RETURN_TO_START) }, enabled = !cancellingNavigation) {
-                    Icon(Icons.AutoMirrored.Filled.KeyboardReturn, stringResource(R.string.fm_return_to_start), tint = MaterialTheme.colorScheme.primary)
-                }
-                if (LocalConfiguration.current.screenWidthDp >= 700) Spacer(Modifier.width(56.dp))
-            }
-
-            if (!showFavorites) {
-                if (!pickMode) {
-                    OutlinedButton(
-                        onClick = { showNewFolderDialog = true },
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                        modifier = Modifier.height(32.dp),
-                    ) {
-                        Icon(Icons.Filled.CreateNewFolder, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text(stringResource(R.string.fm_new_folder), color = MaterialTheme.colorScheme.onBackground, fontSize = 12.sp)
-                    }
-                }
-                IconButton(onClick = {
-                    gridView = !gridView
-                    browsePrefs.edit().putBoolean("fmGridView", gridView).apply()
-                }) {
-                    Icon(
-                        if (gridView) Icons.Filled.ViewList else Icons.Filled.GridView,
-                        if (gridView) stringResource(R.string.fm_list_view) else stringResource(R.string.fm_grid_view),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .weight(1f)
+                    .then(if (compactToolbar) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
+            ) {
+                if (showFavorites) {
+                    Text(
+                        text = stringResource(R.string.fm_favorites),
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = if (compactToolbar) Modifier.widthIn(max = 140.dp) else Modifier.weight(1f),
+                    )
+                } else if (LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT) {
+                    if (!compactToolbar) Spacer(Modifier.weight(1f))
+                } else {
+                    Text(
+                        text = currentDir.name.ifBlank { currentDir.absolutePath },
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = if (compactToolbar) Modifier.widthIn(max = 140.dp) else Modifier.weight(1f),
                     )
                 }
-                IconButton(onClick = { showSearch = !showSearch; if (!showSearch) searchQuery = "" }) {
-                    Icon(Icons.Filled.Search, stringResource(R.string.fm_search), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Box {
-                    IconButton(onClick = { showSortMenu = true }) {
-                        Icon(Icons.Filled.Sort, stringResource(R.string.fm_sort), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
-                        listOf("name" to stringResource(R.string.fm_sort_name), "date" to stringResource(R.string.fm_sort_date), "size" to stringResource(R.string.fm_prop_size))
-                            .forEach { (key, label) ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(if (sortBy == key) "$label  ${if (sortDesc) "↓" else "↑"}" else label)
-                                    },
-                                    onClick = {
-                                        if (sortBy == key) sortDesc = !sortDesc else { sortBy = key; sortDesc = false }
-                                        browsePrefs.edit().putString("fmSortBy", sortBy)
-                                            .putBoolean("fmSortDesc", sortDesc).apply()
-                                        showSortMenu = false
-                                        loadDirectory(currentDir, resetScroll = false)
-                                    },
-                                )
-                            }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                        DropdownMenuItem(
-                            text = { Text(if (compactRows) stringResource(R.string.fm_rows_comfortable) else stringResource(R.string.fm_rows_compact)) },
-                            onClick = {
-                                compactRows = !compactRows
-                                browsePrefs.edit().putBoolean("fmCompactRows", compactRows).apply()
-                                showSortMenu = false
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (showHidden) stringResource(R.string.fm_hide_hidden) else stringResource(R.string.fm_show_hidden)) },
-                            onClick = {
-                                showHidden = !showHidden
-                                browsePrefs.edit().putBoolean("fmShowHidden", showHidden).apply()
-                                showSortMenu = false
-                                loadDirectory(currentDir, resetScroll = false)
-                            },
-                        )
-                    }
-                }
-            }
 
-            IconButton(onClick = { showFavorites = !showFavorites }) {
-                if (showFavorites) {
-                    Icon(Icons.Filled.Star, stringResource(R.string.fm_hide_favorites), tint = MaterialTheme.colorScheme.primary)
-                } else {
-                    Icon(Icons.Filled.StarBorder, stringResource(R.string.fm_show_favorites), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (launchDir != null) {
+                    IconButton(onClick = { requestNavigation(FileManagerNavigation.RETURN_TO_START) }, enabled = !cancellingNavigation, modifier = Modifier.focusGlide(CircleShape)) {
+                        Icon(Icons.AutoMirrored.Filled.KeyboardReturn, stringResource(R.string.fm_return_to_start), tint = MaterialTheme.colorScheme.primary)
+                    }
+                    if (LocalConfiguration.current.screenWidthDp >= 700) Spacer(Modifier.width(56.dp))
+                }
+
+                if (!showFavorites) {
+                    if (!pickMode) {
+                        OutlinedButton(
+                            onClick = { showNewFolderDialog = true },
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            modifier = Modifier.height(32.dp).focusGlide(CircleShape),
+                        ) {
+                            Icon(Icons.Filled.CreateNewFolder, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(stringResource(R.string.fm_new_folder), color = MaterialTheme.colorScheme.onBackground, fontSize = 12.sp)
+                        }
+                    }
+                    IconButton(onClick = { showSearch = !showSearch; if (!showSearch) searchQuery = "" }, modifier = Modifier.focusGlide(CircleShape)) {
+                        Icon(Icons.Filled.Search, stringResource(R.string.fm_search), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Box {
+                        IconButton(onClick = { showSortMenu = true }, modifier = Modifier.focusGlide(CircleShape)) {
+                            Icon(Icons.Filled.Sort, stringResource(R.string.fm_sort), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
+                            listOf("name" to stringResource(R.string.fm_sort_name), "date" to stringResource(R.string.fm_sort_date), "size" to stringResource(R.string.fm_prop_size))
+                                .forEach { (key, label) ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(if (sortBy == key) "$label  ${if (sortDesc) "↓" else "↑"}" else label)
+                                        },
+                                        onClick = {
+                                            if (sortBy == key) sortDesc = !sortDesc else { sortBy = key; sortDesc = false }
+                                            browsePrefs.edit().putString("fmSortBy", sortBy)
+                                                .putBoolean("fmSortDesc", sortDesc).apply()
+                                            showSortMenu = false
+                                            loadDirectory(currentDir, resetScroll = false)
+                                        },
+                                        modifier = Modifier.focusGlide(),
+                                    )
+                                }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            DropdownMenuItem(
+                                text = { Text(if (gridView) stringResource(R.string.fm_list_view) else stringResource(R.string.fm_grid_view)) },
+                                onClick = {
+                                    gridView = !gridView
+                                    browsePrefs.edit().putBoolean("fmGridView", gridView).apply()
+                                    showSortMenu = false
+                                },
+                                modifier = Modifier.focusGlide(),
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (compactRows) stringResource(R.string.fm_rows_comfortable) else stringResource(R.string.fm_rows_compact)) },
+                                onClick = {
+                                    compactRows = !compactRows
+                                    browsePrefs.edit().putBoolean("fmCompactRows", compactRows).apply()
+                                    showSortMenu = false
+                                },
+                                modifier = Modifier.focusGlide(),
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (showHidden) stringResource(R.string.fm_hide_hidden) else stringResource(R.string.fm_show_hidden)) },
+                                onClick = {
+                                    showHidden = !showHidden
+                                    browsePrefs.edit().putBoolean("fmShowHidden", showHidden).apply()
+                                    showSortMenu = false
+                                    loadDirectory(currentDir, resetScroll = false)
+                                },
+                                modifier = Modifier.focusGlide(),
+                            )
+                        }
+                    }
+                }
+
+                IconButton(onClick = { showFavorites = !showFavorites }, modifier = Modifier.focusGlide(CircleShape)) {
+                    if (showFavorites) {
+                        Icon(Icons.Filled.Star, stringResource(R.string.fm_hide_favorites), tint = MaterialTheme.colorScheme.primary)
+                    } else {
+                        Icon(Icons.Filled.StarBorder, stringResource(R.string.fm_show_favorites), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
             if (!pickMode && onExit != null) {
-                IconButton(onClick = { requestNavigation(FileManagerNavigation.EXIT) }, enabled = !cancellingNavigation) {
+                IconButton(onClick = { requestNavigation(FileManagerNavigation.EXIT) }, enabled = !cancellingNavigation, modifier = Modifier.focusGlide(CircleShape)) {
                     Icon(Icons.AutoMirrored.Filled.ExitToApp, stringResource(R.string.fm_exit), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
@@ -858,7 +930,7 @@ fun FileManagerScreen(
                 onValueChange = { searchQuery = it },
                 singleLine = true,
                 placeholder = { Text(stringResource(R.string.fm_filter_folder), fontSize = 13.sp) },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).focusGlide(),
             )
         }
 
@@ -896,13 +968,14 @@ fun FileManagerScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                    .then(if (compactToolbar) Modifier.horizontalScroll(rememberScrollState()) else Modifier)
                     .padding(horizontal = 12.dp, vertical = 6.dp),
             ) {
                 Text(
                     stringResource(R.string.fm_selected_count, selectedPaths.size),
                     color = MaterialTheme.colorScheme.onBackground,
                     fontSize = 13.sp,
-                    modifier = Modifier.weight(1f),
+                    modifier = if (compactToolbar) Modifier.padding(end = 12.dp) else Modifier.weight(1f),
                 )
                 val allVisibleSelected = visibleEntries.isNotEmpty() && visibleEntries.all { it.absolutePath in selectedPaths }
                 val anyVisibleSelected = visibleEntries.any { it.absolutePath in selectedPaths }
@@ -913,6 +986,7 @@ fun FileManagerScreen(
                         selectedPaths = if (allVisibleSelected) selectedPaths - shown.toSet() else selectedPaths + shown
                     },
                     contentPadding = selBarPadding,
+                    modifier = Modifier.focusGlide(CircleShape),
                 ) { Text(if (allVisibleSelected) stringResource(R.string.fm_select_none) else stringResource(R.string.fm_select_all), fontSize = 12.sp) }
                 Spacer(Modifier.width(4.dp))
                 OutlinedButton(
@@ -924,6 +998,7 @@ fun FileManagerScreen(
                         selectedPaths = emptySet()
                     },
                     contentPadding = selBarPadding,
+                    modifier = Modifier.focusGlide(CircleShape),
                 ) { Text(stringResource(R.string.fm_copy), fontSize = 12.sp) }
                 Spacer(Modifier.width(4.dp))
                 OutlinedButton(
@@ -935,6 +1010,7 @@ fun FileManagerScreen(
                         selectedPaths = emptySet()
                     },
                     contentPadding = selBarPadding,
+                    modifier = Modifier.focusGlide(CircleShape),
                 ) { Text(stringResource(R.string.fm_cut), fontSize = 12.sp) }
                 Spacer(Modifier.width(4.dp))
                 OutlinedButton(
@@ -942,11 +1018,13 @@ fun FileManagerScreen(
                     onClick = { pendingBulkDelete = visibleEntries.filter { it.absolutePath in selectedPaths } },
                     contentPadding = selBarPadding,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+                    modifier = Modifier.focusGlide(CircleShape),
                 ) { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
                 Spacer(Modifier.width(4.dp))
                 OutlinedButton(
                     onClick = { selectionMode = false; selectedPaths = emptySet() },
                     contentPadding = selBarPadding,
+                    modifier = Modifier.focusGlide(CircleShape),
                 ) { Text(stringResource(R.string.fm_done), fontSize = 12.sp) }
             }
         }
@@ -968,7 +1046,7 @@ fun FileManagerScreen(
                     if (isCutOperation) stringResource(R.string.fm_paste_move_here, what) else stringResource(R.string.fm_paste_here, what),
                     color = MaterialTheme.colorScheme.onBackground, fontSize = 13.sp, modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = { clipboardFiles = emptyList(); isCutOperation = false }) {
+                TextButton(onClick = { clipboardFiles = emptyList(); isCutOperation = false }, modifier = Modifier.focusGlide(CircleShape)) {
                     Text(stringResource(R.string.common_cancel), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                 }
             }
@@ -999,7 +1077,7 @@ fun FileManagerScreen(
                             isOperationRunning = false
                             operationDeterminate = false
                             loadDirectory(currentDir, resetScroll = false)
-                        }) { Text(stringResource(R.string.common_cancel), fontSize = 12.sp) }
+                        }, modifier = Modifier.focusGlide(CircleShape)) { Text(stringResource(R.string.common_cancel), fontSize = 12.sp) }
                     }
                 }
                 Spacer(Modifier.height(4.dp))
@@ -1029,7 +1107,7 @@ fun FileManagerScreen(
             add(locItem(stringResource(R.string.fm_drive_internal), Icons.Filled.Smartphone, File("/storage/emulated/0")))
             drives.filter { it.removable }.forEach { d ->
                 add(RailItem(d.label, Icons.Filled.SdStorage, !showFavorites && currentRoot.absolutePath == d.dir.absolutePath) {
-                    showFavorites = false; if (d.readable) openDrive(d.dir)
+                    showFavorites = false; if (d.readable) openDrive(d.dir) else unreadable(d)
                 })
             }
             linuxRoot?.let { add(locItem(stringResource(R.string.fm_drive_linux), Icons.Filled.Terminal, it)) }
@@ -1089,7 +1167,7 @@ fun FileManagerScreen(
                     contentPadding = PaddingValues(8.dp),
                 ) {
                     if (canGoUp) item(key = "..", span = { GridItemSpan(maxLineSpan) }) {
-                        ParentFolderRow(compact = compactRows, onTap = { requestNavigation(FileManagerNavigation.BACK) })
+                        ParentFolderRow(compact = compactRows, onTap = { requestNavigation(FileManagerNavigation.UP) })
                     }
                     items(shownEntries, key = { it.absolutePath }) { file ->
                         val isFav = remember(file.absolutePath, favTick) {
@@ -1122,6 +1200,8 @@ fun FileManagerScreen(
                                         pickPrefs.edit().putString("lastFilePickerDir", currentDir.absolutePath).apply()
                                         onPick?.invoke(file)
                                     }
+                                } else {
+                                    editingTarget = file
                                 }
                             },
                             onMenu = { showMenuFor = file },
@@ -1133,6 +1213,7 @@ fun FileManagerScreen(
                                 selectedPaths = selectedPaths + file.absolutePath
                                 showMenuFor = null
                             },
+                            onOpen = { editingTarget = file; showMenuFor = null },
                             onRename = { renameTarget = file; showMenuFor = null },
                             onCopy = { clipboardFiles = listOf(file); isCutOperation = false; showMenuFor = null },
                             onCut = { clipboardFiles = listOf(file); isCutOperation = true; showMenuFor = null },
@@ -1155,7 +1236,7 @@ fun FileManagerScreen(
             } else
             LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                 if (canGoUp) item(key = "..") {
-                    ParentFolderRow(compact = compactRows, onTap = { requestNavigation(FileManagerNavigation.BACK) })
+                    ParentFolderRow(compact = compactRows, onTap = { requestNavigation(FileManagerNavigation.UP) })
                 }
                 if (entries.isEmpty()) {
                     item {
@@ -1201,6 +1282,8 @@ fun FileManagerScreen(
                                         pickPrefs.edit().putString("lastFilePickerDir", currentDir.absolutePath).apply()
                                         onPick?.invoke(file)
                                     }
+                                } else {
+                                    editingTarget = file
                                 }
                             },
                             onMenu = { showMenuFor = file },
@@ -1214,6 +1297,7 @@ fun FileManagerScreen(
                             onCopy = { clipboardFiles = listOf(file); isCutOperation = false; showMenuFor = null },
                             onCut = { clipboardFiles = listOf(file); isCutOperation = true; showMenuFor = null },
                             onDelete = { selectedEntry = file; showMenuFor = null },
+                            onOpen = { editingTarget = file; showMenuFor = null },
                             onRename = { renameTarget = file; showMenuFor = null },
                             isFavorite = isFav,
                             onToggleFavorite = {

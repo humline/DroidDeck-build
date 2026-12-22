@@ -3,6 +3,7 @@
 # and copies it to the repository root as droiddeck-<variant>.apk.
 #
 # Usage: tools/build_nerdctl.sh [debug|release]      (default: release)
+# Initialize submodules first: git submodule update --init --recursive
 # Env:   NERDCTL            nerdctl command, e.g. "sudo nerdctl" (default: nerdctl)
 #        DROIDDECK_GH_TOKEN GitHub token for `gh release download` (falls back to GH_TOKEN,
 #                           GITHUB_TOKEN, then `gh auth token` on the host)
@@ -21,7 +22,7 @@ read -r -a nerdctl <<<"${NERDCTL:-nerdctl}"
 command -v "${nerdctl[0]}" >/dev/null || { echo "nerdctl not found; set NERDCTL." >&2; exit 1; }
 "${nerdctl[@]}" info >/dev/null 2>&1 || { echo "nerdctl cannot reach containerd (rootful access required, try NERDCTL='sudo nerdctl')." >&2; exit 1; }
 
-image=${DROIDDECK_NERDCTL_BUILDER_IMAGE:-droiddeck-nerdctl-builder:3}
+image=${DROIDDECK_NERDCTL_BUILDER_IMAGE:-droiddeck-nerdctl-builder:4}
 if ! "${nerdctl[@]}" image inspect "${image}" >/dev/null 2>&1; then
     "${nerdctl[@]}" build --platform linux/amd64 -t "${image}" \
         -f "${repo_root}/tools/nerdctl-builder.Dockerfile" "${repo_root}/tools"

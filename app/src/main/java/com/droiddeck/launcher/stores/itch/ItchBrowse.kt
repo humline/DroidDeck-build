@@ -54,7 +54,7 @@ internal object ItchBrowse {
 
     fun path(query: BrowseQuery): String {
         val segments = listOfNotNull(sortSegment(query.sort), priceSegment(query.price)) +
-            query.platforms.sorted().map { "platform-$it" } +
+            platformNames.filter { it in query.platforms }.map { "platform-$it" } +
             query.tags.map { "tag-" + tagSlug(it) }
         return if (segments.isEmpty()) BASE else BASE + "/" + segments.joinToString("/")
     }
@@ -129,8 +129,6 @@ internal object ItchBrowseState {
     private var next = 1
     private var generation = 0
 
-    val active: Boolean get() = !query.isDefault
-
     fun choose(context: Context, wanted: BrowseQuery) {
         if (wanted == query) return
         generation++
@@ -140,11 +138,11 @@ internal object ItchBrowseState {
         failed = false
         loading = false
         next = 1
-        if (active) more(context)
+        more(context)
     }
 
     fun more(context: Context, retry: Boolean = false) {
-        if (loading || ended || !active || (failed && !retry)) return
+        if (loading || ended || (failed && !retry)) return
         loading = true
         failed = false
         val app = context.applicationContext
